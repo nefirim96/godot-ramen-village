@@ -1,0 +1,8 @@
+# Godot 4 cache & local backups
+.godot/
+*.translation
+tools/backup_*/
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
