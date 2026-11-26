@@ -23,19 +23,11 @@ const NPC_ROSTER := [
 	 "lines": ["한강라면 기계로 끓이니까 면발이 진짜 쫄깃해요!", "계란 반숙 타이밍 맞추는 재미가 쏠쏠하네~", "오늘 국물 컨디션 최고다!"]},
 	{"name": "미식가 서연", "role": "cafe", "avatar": 1, "tint": Color(0.95, 0.55, 0.68), "spawn": Vector3(3.5, 0, -5.5),
 	 "lines": ["셀프 토핑바에서 파랑 숙주 듬뿍 넣는 게 비법이에요!", "노을 보면서 야외 테이블에서 먹으면 꿀맛~", "12종 라면 도장깨기 중이에요!"]},
-	{"name": "대학생 지훈", "role": "cafe", "avatar": 0, "tint": Color(0.45, 0.85, 0.58), "spawn": Vector3(-2.0, 0, 5.5),
-	 "lines": ["시험 끝나고 먹는 한강라면이 세상에서 제일 맛있지!", "다음엔 서쪽 아울렛 떡볶이도 먹어봐야지~", "보글보글 소리만 들어도 배고프다!"]},
-	{"name": "한강러버 유나", "role": "cafe", "avatar": 1, "tint": Color(0.96, 0.82, 0.42), "spawn": Vector3(5.2, 0, 6.2),
-	 "lines": ["라면 다 먹고 남쪽 라면호수 공원 산책 갈 거예요~", "밤 분위기로 바꾸면 조명이 정말 예뻐요!", "안녕하세요! 맛있는 라면 드셨나요?"]},
 
 	{"name": "쇼핑왕 하은", "role": "outlet", "avatar": 1, "tint": Color(0.85, 0.52, 0.95), "spawn": Vector3(-30.0, 0, 4.0),
 	 "lines": ["우와 A-1 연남동 차슈라멘 비주얼 진짜 미쳤다!", "아울렛 매장마다 시식 쟁반을 주니까 너무 좋아요!", "2층 B동에도 새 가게들 빨리 들어왔으면~"]},
 	{"name": "푸드블로거 도윤", "role": "outlet", "avatar": 0, "tint": Color(0.95, 0.62, 0.35), "spawn": Vector3(-28.5, 0, -6.0),
 	 "lines": ["홍대 로스터리 카페 라떼아트 사진 찍기 딱 좋네요!", "신당동 즉석떡볶이에 삶은 계란 조합은 못 참지~", "황금 붕어빵 겉바속촉 비주얼 대박!"]},
-	{"name": "입점탐방 수빈", "role": "outlet", "avatar": 1, "tint": Color(0.38, 0.86, 0.82), "spawn": Vector3(-31.2, 0, -13.0),
-	 "lines": ["A-8번 자리에 내 가게도 직접 꾸며서 입점할 수 있대요!", "포장마차 양은냄비 감성 진짜 레트로 그 자체네~", "플라워 샵 튤립 향기가 여기까지 나는 것 같아!"]},
-	{"name": "데이트 시우", "role": "outlet", "avatar": 0, "tint": Color(0.55, 0.58, 0.96), "spawn": Vector3(-29.5, 0, -2.0),
-	 "lines": ["아울렛 푸드코트 테이블 자리 넓어서 좋다!", "차슈라멘 먹을까 즉석떡볶이 먹을까 고민되네~", "실제 맛집들이 입점하면 더 핫해지겠어요!"]},
 
 	{"name": "산책객 예린", "role": "park", "avatar": 1, "tint": Color(0.98, 0.68, 0.76), "spawn": Vector3(0.0, 0, 24.5),
 	 "lines": ["벚꽃 산책로 걸으면서 호수 보니까 진짜 힐링된다~", "중앙 섬에 있는 대관람차랑 회전목마 너무 예뻐요!", "잔잔한 공원 음악 소리 들으니까 마음이 편해져요."]},
@@ -59,6 +51,7 @@ func _spawn_all_npcs() -> void:
 	for i in range(NPC_ROSTER.size()):
 		var cfg: Dictionary = NPC_ROSTER[i]
 		var npc := PlayerAvatar.new()
+		npc.is_npc = true
 		npc.bind_world(_world)
 		add_child(npc)
 		npc.global_position = cfg["spawn"]
@@ -128,19 +121,22 @@ func _process(delta: float) -> void:
 	for ag in _agents:
 		var npc: PlayerAvatar = ag["npc"]
 		var dist_to_player := ppos.distance_to(npc.global_position)
-		npc.visible = dist_to_player <= 34.0
+		var is_vis := dist_to_player <= 24.0
+		if npc.visible != is_vis:
+			npc.visible = is_vis
 
-		# 원거리 NPC 연산 최적화 (18m 밖 10Hz, 30m 밖 4Hz)
+		# 원거리 NPC 연산 최적화 (14m 밖 10Hz, 24m 밖 AI만 3Hz 업데이트)
 		var step_dt := delta
-		if dist_to_player > 18.0:
-			var interval := 0.25 if dist_to_player > 30.0 else 0.10
+		if dist_to_player > 14.0:
+			var interval := 0.33 if dist_to_player > 24.0 else 0.10
 			ag["lod_accum"] = float(ag["lod_accum"]) + delta
 			if float(ag["lod_accum"]) < interval:
 				continue
 			step_dt = float(ag["lod_accum"])
 			ag["lod_accum"] = 0.0
 
-		npc.update_movement(step_dt, 0.0, false)
+		if is_vis or npc.has_active_target():
+			npc.update_movement(step_dt, 0.0, false)
 
 		# 플레이어가 가까이 다가오면 가끔 반갑게 손 흔들기 인사
 		ag["greet_cd"] = maxf(0.0, float(ag["greet_cd"]) - step_dt)

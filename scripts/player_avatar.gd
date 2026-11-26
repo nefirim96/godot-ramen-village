@@ -788,17 +788,20 @@ func configure_as_npc(avatar_idx: int, npc_name: String, outfit_tint: Color) -> 
 func _apply_npc_tint_and_cull(node: Node, tint: Color) -> void:
 	if node is MeshInstance3D and node.mesh:
 		var mi := node as MeshInstance3D
-		mi.visibility_range_end = 32.0
-		mi.visibility_range_end_margin = 2.5
+		mi.visibility_range_end = 24.0
+		mi.visibility_range_end_margin = 2.0
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		for si in range(mi.mesh.get_surface_count()):
 			var mat: Material = mi.get_active_material(si)
 			var mname := mat.resource_name.to_lower() if mat else ""
-			# 피부/얼굴/눈은 원본 색을 보존하고 의상·헤어 계열만 자연스럽게 파스텔 틴트 변주!
-			var is_skin_or_eye := (mname.find("face") != -1 or mname.find("skin") != -1 or mname.find("body") != -1 or mname.find("eye") != -1)
-			if mat is StandardMaterial3D and not is_skin_or_eye:
+			# 의상(Tops/Bottoms)과 헤어만 최소 틴트 복제, 투명 알파는 alpha_scissor로 경량화
+			var is_outfit := (mname.find("tops") != -1 or mname.find("bottoms") != -1 or mname.find("hair") != -1)
+			if mat is StandardMaterial3D and is_outfit:
 				var sm: StandardMaterial3D = (mat as StandardMaterial3D).duplicate()
 				sm.albedo_color = sm.albedo_color.lerp(tint, 0.34)
+				if sm.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA:
+					sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+					sm.alpha_scissor_threshold = 0.42
 				mi.set_surface_override_material(si, sm)
 	for ch in node.get_children():
 		_apply_npc_tint_and_cull(ch, tint)

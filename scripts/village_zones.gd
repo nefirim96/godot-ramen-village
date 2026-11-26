@@ -100,6 +100,10 @@ func _box(size: Vector3, pos: Vector3, mat: Material, rot_y: float = 0.0, parent
 	mi.position = pos
 	mi.rotation.y = rot_y
 	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if maxf(size.x, maxf(size.y, size.z)) < 3.5:
+		mi.visibility_range_end = 30.0
+		mi.visibility_range_end_margin = 2.5
 	if parent:
 		parent.add_child(mi)
 	else:
@@ -131,8 +135,8 @@ func _label(text: String, pos: Vector3, rot_y: float = 0.0, size: int = 34, col:
 	lbl.outline_modulate = Color(0.08, 0.08, 0.12)
 	lbl.modulate = col
 	lbl.pixel_size = px
-	lbl.visibility_range_end = 36.0
-	lbl.visibility_range_end_margin = 3.0
+	lbl.visibility_range_end = 24.0
+	lbl.visibility_range_end_margin = 2.0
 	if parent:
 		parent.add_child(lbl)
 	else:
