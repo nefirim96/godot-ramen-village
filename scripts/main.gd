@@ -575,6 +575,7 @@ func _prewarm_world() -> void:
 	msg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	msg.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	msg.add_theme_font_override("font", load("res://assets/fonts/NotoSansKR.ttf"))
 	msg.add_theme_font_size_override("font_size", 22)
 	msg.add_theme_color_override("font_color", Color(1.0, 0.88, 0.55))
 	cover.add_child(msg)
