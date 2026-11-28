@@ -36,6 +36,11 @@ var _last_finished_ramen: Dictionary = {}
 
 # 타이쿤 루프
 var _tycoon: TycoonState
+var _quality: QualityMode
+var _prewarming: bool = false
+var _fps_watch_t: float = 0.0
+var _fps_watch_frames: int = 0
+var _fps_watch_done: bool = false
 var _last_report: Dictionary = {}
 var _focus_order_id: int = -1
 var _perf_accum: float = 0.0
@@ -48,6 +53,9 @@ func _ready() -> void:
 
 	_tycoon = TycoonState.new()
 	add_child(_tycoon)
+
+	_quality = QualityMode.new()
+	add_child(_quality)
 
 	_world = VillageWorld.new()
 	add_child(_world)
@@ -79,7 +87,9 @@ func _ready() -> void:
 	_hud.set_zone_bgm_title(_sfx.get_current_zone_title())
 	_pot.select_ramen("bulkkeun")
 	_hud.update_tycoon(_tycoon.snapshot())
+	_hud.set_quality_label(_quality.label())
 	_hud.append_chat("안내", "보글보글 라면마을! 상단 주문 티켓을 눌러 손님 라면을 끓이고 서빙해 코인을 모아 보세요. (도감: Tab · 시점: V)", "#ffd97d")
+	await _prewarm_world()
 	if "--perf-probe" in OS.get_cmdline_user_args():
 		_run_perf_probe()
 
@@ -99,6 +109,7 @@ func _connect_signals() -> void:
 		_hud.set_time_label(name_s)
 		_sfx.play_click()
 	)
+	_hud.quality_cycle_pressed.connect(_cycle_quality)
 	_hud.outlet_modal_requested.connect(func():
 		if _world.zones:
 			_hud.open_outlet_shop_modal(_world.zones.get_my_shop_data())
@@ -290,6 +301,9 @@ func _input(event: InputEvent) -> void:
 		elif ke.keycode == KEY_F3:
 			_hud.toggle_perf()
 			get_viewport().set_input_as_handled()
+		elif ke.keycode == KEY_P:
+			_cycle_quality()
+			get_viewport().set_input_as_handled()
 
 # ─────────────────────────── 타이쿤 루프 ───────────────────────────
 
@@ -395,6 +409,9 @@ func _run_perf_probe() -> void:
 		{"name": "lake_park", "pos": Vector3(0.0, 0.0, 30.0), "yaw": 0.0},
 	]
 	var shot_dir := ""
+	if "--no-npc" in OS.get_cmdline_user_args():
+		_npc_mgr.process_mode = Node.PROCESS_MODE_DISABLED
+		_npc_mgr.visible = false
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--shot-dir="):
 			shot_dir = a.substr(11)
@@ -404,7 +421,19 @@ func _run_perf_probe() -> void:
 	for s in spots:
 		_player.global_position = s["pos"]
 		_cam_yaw = s["yaw"]
-		await get_tree().create_timer(2.0).timeout
+		var worst := 0.0
+		var hitches := 0
+		var tt := Time.get_ticks_usec()
+		var settle_end := Time.get_ticks_msec() + 2500
+		while Time.get_ticks_msec() < settle_end:
+			await get_tree().process_frame
+			var now := Time.get_ticks_usec()
+			var ms := float(now - tt) / 1000.0
+			tt = now
+			worst = maxf(worst, ms)
+			if ms > 16.0:
+				hitches += 1
+		print("HITCH %s worst_frame_ms=%.1f frames_over_16ms=%d" % [s["name"], worst, hitches])
 		var dc_sum := 0
 		var pr_sum := 0
 		var ob_sum := 0
@@ -417,7 +446,7 @@ func _run_perf_probe() -> void:
 			ob_sum += RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_OBJECTS_IN_FRAME)
 			frames += 1
 		var secs := float(Time.get_ticks_msec() - t0) / 1000.0
-		print("PERF %s fps=%.1f draw_calls=%d primitives=%d objects=%d" % [s["name"], frames / secs, dc_sum / frames, pr_sum / frames, ob_sum / frames])
+		print("PERF %s fps=%.1f draw_calls=%d primitives=%d objects=%d script_ms=%.2f physics_ms=%.2f" % [s["name"], frames / secs, dc_sum / frames, pr_sum / frames, ob_sum / frames, Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0])
 		if shot_dir != "":
 			get_viewport().get_texture().get_image().save_png(shot_dir.path_join("%s.png" % s["name"]))
 	print("PERF vram_mb=%.1f static_mem_mb=%.1f" % [RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576.0, OS.get_static_memory_usage() / 1048576.0])
@@ -526,7 +555,100 @@ func _trigger_nearby_action() -> void:
 				_hud.open_outlet_shop_modal(_world.zones.get_my_shop_data())
 				_sfx.play_click()
 
+## 시작 직후 마을 곳곳을 한 번씩 비춰 셰이더 컴파일·텍스처 업로드를 로딩 화면 뒤에서 끝낸다.
+## (처음 가 보는 구역에 들어설 때 화면이 뚝 멈추는 현상을 막는다. 웹에서는 셰이더 컴파일이 특히 느리다.)
+func _prewarm_world() -> void:
+	if "--no-prewarm" in OS.get_cmdline_user_args():
+		return
+	_prewarming = true
+	_player.can_move = false
+	var cover_layer := CanvasLayer.new()
+	cover_layer.layer = 100
+	add_child(cover_layer)
+	var cover := ColorRect.new()
+	cover.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cover.color = Color(0.10, 0.09, 0.12, 1.0)
+	cover.mouse_filter = Control.MOUSE_FILTER_STOP
+	cover_layer.add_child(cover)
+	var msg := Label.new()
+	msg.text = "보글보글 라면마을을 준비하는 중…"
+	msg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	msg.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	msg.add_theme_font_size_override("font_size", 22)
+	msg.add_theme_color_override("font_color", Color(1.0, 0.88, 0.55))
+	cover.add_child(msg)
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	var views := [
+		[Vector3(0.0, 0.0, -2.5), 0.0], [Vector3(0.0, 0.0, -2.5), PI],
+		[Vector3(0.0, 0.0, 14.0), PI], [Vector3(0.0, 0.0, 14.0), 0.0],
+		[Vector3(-24.0, 0.0, 0.0), PI * 0.5], [Vector3(-24.0, 0.0, 0.0), -PI * 0.5],
+		[Vector3(-27.0, 0.0, 5.0), 0.0],
+		[Vector3(24.0, 0.0, 5.0), PI * 0.5], [Vector3(24.0, 0.0, 5.0), -PI * 0.5],
+		[Vector3(0.0, 0.0, 30.0), 0.0], [Vector3(0.0, 0.0, 30.0), PI],
+		[Vector3(0.0, 0.0, 38.0), 0.0],
+	]
+	for v in views:
+		_player.global_position = v[0]
+		_cam_yaw = v[1]
+		_snap_world_camera()
+		for i in 3:
+			await get_tree().process_frame
+
+	# 밤 모드(글로우)·화질 후처리 셰이더도 한 번씩 컴파일해 둔다
+	var prev_time := _world.get_time_mode()
+	_world.set_time_mode(2)
+	for i in 2:
+		await get_tree().process_frame
+	_world.set_time_mode(prev_time)
+	_quality.prewarm()
+	for i in 2:
+		await get_tree().process_frame
+
+	_player.global_position = Vector3(0.0, 0.0, -2.5)
+	_cam_yaw = 0.0
+	_snap_world_camera()
+	await get_tree().process_frame
+	_player.can_move = true
+	_prewarming = false
+	cover_layer.queue_free()
+
+func _snap_world_camera() -> void:
+	var focus := _player.global_position + Vector3(0.0, 1.32, 0.0)
+	var offset := Vector3(
+		sin(_cam_yaw) * cos(_cam_pitch) * _cam_dist,
+		sin(_cam_pitch) * _cam_dist,
+		cos(_cam_yaw) * cos(_cam_pitch) * _cam_dist
+	)
+	_cam.position = focus + offset
+	_cam.look_at(focus, Vector3.UP)
+
+func _cycle_quality() -> void:
+	var lbl := _quality.cycle()
+	_hud.set_quality_label(lbl)
+	_hud.show_toast("화질: %s" % lbl, Color(0.75, 0.9, 1.0))
+	_sfx.play_click()
+
+## 시작 후 몇 초간 평균 프레임을 재서 낮으면 도트 모드를 안내한다 (자동 전환은 하지 않는다)
+func _watch_fps(delta: float) -> void:
+	if _fps_watch_done or _quality.mode == QualityMode.MODE_PIXEL:
+		return
+	_fps_watch_t += delta
+	if _fps_watch_t < 4.0:
+		return  # 로딩 직후 구간은 건너뜀
+	_fps_watch_frames += 1
+	if _fps_watch_t >= 10.0:
+		_fps_watch_done = true
+		var avg := float(_fps_watch_frames) / (_fps_watch_t - 4.0)
+		if avg < 40.0:
+			_hud.show_toast("화면이 끊기나요? 상단 '화질' 버튼(P 키)으로 도트 모드를 켜면 훨씬 가벼워집니다.", Color(1.0, 0.85, 0.5))
+
 func _process(delta: float) -> void:
+	if _prewarming:
+		return
+	_watch_fps(delta)
 	if _hud.is_perf_visible():
 		_perf_accum += delta
 		if _perf_accum >= 0.5:

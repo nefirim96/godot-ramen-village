@@ -18,6 +18,7 @@ signal chat_submitted(text: String)
 signal view_toggle_pressed()
 signal avatar_cycle_pressed()
 signal time_cycle_pressed()
+signal quality_cycle_pressed()
 signal outlet_modal_requested()
 signal my_shop_saved(data: Dictionary)
 signal bgm_volume_changed(val: float)
@@ -37,6 +38,7 @@ var _cook_layer: Control
 
 # 상단 바 & 오디오 팝오버
 var _btn_time: Button
+var _btn_quality: Button
 var _btn_view: Button
 var _btn_avatar: Button
 var _btn_cook_toggle: Button
@@ -253,6 +255,12 @@ func _build_top_bar() -> void:
 	_btn_time.text = "분위기: 한강 낮"
 	_btn_time.pressed.connect(func(): time_cycle_pressed.emit())
 	hbox.add_child(_btn_time)
+
+	_btn_quality = Button.new()
+	_btn_quality.text = "화질: 일반"
+	_btn_quality.tooltip_text = "화면이 끊기면 '도트'로 바꿔 보세요 (P)"
+	_btn_quality.pressed.connect(func(): quality_cycle_pressed.emit())
+	hbox.add_child(_btn_quality)
 
 	var btn_outlet := Button.new()
 	btn_outlet.text = "아울렛 입점"
@@ -648,6 +656,9 @@ func show_toast(msg: String, color: Color) -> void:
 	_toast_label.add_theme_color_override("font_color", color)
 	_toast_label.visible = true
 	_toast_timer = 2.6
+
+func set_quality_label(label_text: String) -> void:
+	_btn_quality.text = "화질: %s" % label_text
 
 func set_time_label(label_text: String) -> void:
 	_btn_time.text = "분위기: %s" % label_text

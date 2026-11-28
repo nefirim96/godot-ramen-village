@@ -691,6 +691,9 @@ func _build_trees() -> void:
 		add_child(bq)
 	_add_collider(sp_pos.x, sp_pos.z, 3.8, 0.45)
 
+func get_time_mode() -> int:
+	return _time_mode
+
 func cycle_time_mode() -> String:
 	_time_mode = (_time_mode + 1) % 3
 	return set_time_mode(_time_mode)
