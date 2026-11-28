@@ -15,9 +15,9 @@ dest_files=["res://.godot/imported/top_leek.png-e03ec3e96b000c6921b1852c3257c25c
 
 [params]
 
-compress/mode=0
+compress/mode=1
 compress/high_quality=false
-compress/lossy_quality=0.7
+compress/lossy_quality=0.82
 compress/uastc_level=0
 compress/rdo_quality_loss=0.0
 compress/hdr_compression=1

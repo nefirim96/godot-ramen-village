@@ -37,6 +37,8 @@ var is_npc: bool = false
 var npc_walk_only: bool = true
 var npc_display_name: String = ""
 var current_speed: float = 0.0
+var use_2d_overlay: bool = true
+var _bubble_text: String = ""
 var _name_label: Label3D
 
 var _avatar_idx: int = 0
@@ -70,9 +72,45 @@ var _world: VillageWorld
 func bind_world(w: VillageWorld) -> void:
 	_world = w
 
+## 발밑 원형 그림자 (Compatibility 렌더러는 데칼·실시간 그림자가 비싸므로 반투명 원판으로 대신한다)
+static var _blob_mesh: PlaneMesh
+static var _blob_mat: StandardMaterial3D
+var _blob: MeshInstance3D
+
+func _build_blob_shadow() -> void:
+	if _blob_mesh == null:
+		var grad := Gradient.new()
+		grad.set_color(0, Color(1, 1, 1, 1))
+		grad.set_color(1, Color(1, 1, 1, 0))
+		grad.add_point(0.55, Color(1, 1, 1, 0.75))
+		var tex := GradientTexture2D.new()
+		tex.gradient = grad
+		tex.fill = GradientTexture2D.FILL_RADIAL
+		tex.fill_from = Vector2(0.5, 0.5)
+		tex.fill_to = Vector2(1.0, 0.5)
+		tex.width = 64
+		tex.height = 64
+		_blob_mat = StandardMaterial3D.new()
+		_blob_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_blob_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_blob_mat.albedo_color = Color(0.05, 0.04, 0.08, 0.42)
+		_blob_mat.albedo_texture = tex
+		_blob_mat.disable_fog = true
+		_blob_mesh = PlaneMesh.new()
+		_blob_mesh.size = Vector2(0.95, 0.95)
+		_blob_mesh.material = _blob_mat
+	_blob = MeshInstance3D.new()
+	_blob.name = "BlobShadow"
+	_blob.mesh = _blob_mesh
+	_blob.position.y = 0.09
+	_blob.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_blob.visibility_range_end = 34.0
+	add_child(_blob)
+
 func _ready() -> void:
 	_model_holder = Node3D.new()
 	add_child(_model_holder)
+	_build_blob_shadow()
 	_build_held_hangang_bowl()
 	_build_bubble()
 	if not is_npc:
@@ -352,6 +390,8 @@ func sit_and_eat(seat_pos: Vector3, look_pos: Vector3) -> void:
 			show_bubble("후루룩~ %s 진짜 맛있다!" % held_ramen_name, 4.5)
 	else:
 		show_bubble("잠시 쉬어 가기~", 2.5)
+	if _skeleton:
+		_apply_pose(_pose_sit(is_eating, _time), 1.0)
 
 func stand_up() -> void:
 	if not is_sitting:
@@ -359,14 +399,21 @@ func stand_up() -> void:
 	is_sitting = false
 	is_eating = false
 	_model_holder.position.y = 0.0
-	global_position += -global_transform.basis.z * 0.72
+	global_position += -global_transform.basis.z * 0.98
+	if _world:
+		global_position = _world.resolve_collision(global_position, global_position, 0.42)
 	if holding_ramen:
 		_held_bowl.position = Vector3(0.0, 0.96, 0.34)
 
 func show_bubble(text: String, duration: float = 4.0) -> void:
-	_bubble_label.text = text
-	_bubble_label.visible = true
+	_bubble_text = text
 	_bubble_timer = duration
+	if not use_2d_overlay and _bubble_label:
+		_bubble_label.text = text
+		_bubble_label.visible = true
+
+func get_bubble_text() -> String:
+	return _bubble_text if _bubble_timer > 0.0 else ""
 
 func play_emote(cmd: String) -> bool:
 	match cmd:
@@ -409,7 +456,9 @@ func update_movement(delta: float, cam_yaw: float, is_first_person: bool) -> voi
 	if _bubble_timer > 0.0:
 		_bubble_timer -= delta
 		if _bubble_timer <= 0.0:
-			_bubble_label.visible = false
+			_bubble_text = ""
+			if _bubble_label:
+				_bubble_label.visible = false
 
 	if is_eating:
 		_eat_timer -= delta
@@ -767,23 +816,26 @@ func configure_as_npc(avatar_idx: int, npc_name: String, outfit_tint: Color) -> 
 	_load_avatar(avatar_idx)
 	if _current_model:
 		_apply_npc_tint_and_cull(_current_model, outfit_tint)
-	if _name_label == null:
-		_name_label = Label3D.new()
-		_name_label.position = Vector3(0, 1.78, 0)
-		_name_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		_name_label.font = load("res://assets/fonts/NotoSansKR.ttf")
-		_name_label.font_size = 24
-		_name_label.outline_size = 8
-		_name_label.outline_modulate = Color(0.06, 0.08, 0.12, 0.88)
-		_name_label.modulate = Color(0.86, 0.96, 1.0, 0.92)
-		_name_label.pixel_size = 0.0040
-		_name_label.visibility_range_end = 22.0
-		_name_label.visibility_range_end_margin = 2.0
-		add_child(_name_label)
-	_name_label.text = npc_name
-	_bubble_label.position = Vector3(0, 2.08, 0)
-	_bubble_label.visibility_range_end = 24.0
-	_bubble_label.visibility_range_end_margin = 2.0
+	if not use_2d_overlay:
+		if _name_label == null:
+			_name_label = Label3D.new()
+			_name_label.position = Vector3(0, 1.78, 0)
+			_name_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			_name_label.font = load("res://assets/fonts/NotoSansKR.ttf")
+			_name_label.font_size = 36
+			_name_label.outline_size = 10
+			_name_label.outline_modulate = Color(0.06, 0.08, 0.12, 0.95)
+			_name_label.modulate = Color(0.95, 0.98, 1.0, 1.0)
+			_name_label.pixel_size = 0.0028
+			_name_label.visibility_range_end = 22.0
+			_name_label.visibility_range_end_margin = 2.0
+			add_child(_name_label)
+		_name_label.text = npc_name
+	elif _name_label:
+		_name_label.visible = false
+	if _bubble_label:
+		_bubble_label.visible = false
+		_bubble_label.position = Vector3(0, 2.08, 0)
 
 func _apply_npc_tint_and_cull(node: Node, tint: Color) -> void:
 	if node is MeshInstance3D and node.mesh:

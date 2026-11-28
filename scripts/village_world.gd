@@ -21,6 +21,7 @@ var _cafe_lamps: Array[OmniLight3D] = []
 var _roof_node: Node3D
 var _world_env: WorldEnvironment
 var _time_mode: int = 0
+var _q_cache: Dictionary = {}
 var _font: Font
 
 func _ready() -> void:
@@ -33,12 +34,36 @@ func _ready() -> void:
 	_build_zone_portals()
 	_build_trees()
 	set_time_mode(0)
+	_batch_static_meshes.call_deferred()
+
+## 정적 소품 메쉬를 머티리얼·셀 단위로 병합해 드로우콜을 줄인다 (회전 놀이기구·토글 지붕은 그룹 내부만 병합)
+func _batch_static_meshes() -> void:
+	var t0 := Time.get_ticks_msec()
+	var groups: Array = []
+	if _roof_node:
+		groups.append(_roof_node)
+	var animated: Array = []
+	if zones:
+		groups.append_array(zones.get_toggle_groups())
+		animated = zones.get_animated_nodes()
+	var stop: Array = groups + animated
+	var protected: Array = zones.get_runtime_materials() if zones else []
+	var canon := {}
+	var total: Dictionary = StaticBatcher.batch(self, stop, 14.0, protected, canon)
+	var roots: Array = groups.duplicate()
+	if zones:
+		roots.push_front(zones)
+	for g in roots:
+		var r: Dictionary = StaticBatcher.batch(g, stop, 14.0, protected, canon)
+		total["merged"] = int(total["merged"]) + int(r["merged"])
+		total["batches"] = int(total["batches"]) + int(r["batches"])
+	print("[StaticBatcher] merged %d meshes into %d batches (%d ms)" % [total["merged"], total["batches"], Time.get_ticks_msec() - t0])
 
 func _build_lighting() -> void:
 	_sun = DirectionalLight3D.new()
 	_sun.rotation_degrees = Vector3(-46, 34, 0)
 	_sun.shadow_enabled = false
-	_sun.light_energy = 1.15
+	_sun.light_energy = 1.3
 	add_child(_sun)
 
 	for lp in [Vector3(-6.0, 4.4, -8.5), Vector3(0.0, 4.4, -10.5), Vector3(6.0, 4.4, -8.5)]:
@@ -55,11 +80,37 @@ func _build_lighting() -> void:
 
 	_world_env = WorldEnvironment.new()
 	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.76, 0.88, 0.98)
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.42, 0.72, 0.96)
+	sky_mat.sky_horizon_color = Color(0.84, 0.92, 0.98)
+	sky_mat.ground_bottom_color = Color(0.28, 0.42, 0.26)
+	sky_mat.ground_horizon_color = Color(0.74, 0.84, 0.78)
+	var sky := Sky.new()
+	sky.sky_material = sky_mat
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.95, 0.92, 0.86)
-	env.ambient_light_energy = 0.78
+	env.ambient_light_energy = 0.62
+	env.fog_enabled = true
+	env.fog_mode = Environment.FOG_MODE_DEPTH
+	env.fog_depth_begin = 48.0
+	env.fog_depth_end = 120.0
+	env.fog_light_color = Color(0.84, 0.92, 0.98)
+	# 필름 톤매핑으로 하이라이트 과노출을 누르고, 대비·채도를 살짝 올려 장난감 같은 색감을 유지
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_exposure = 1.08
+	env.tonemap_white = 5.0
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.06
+	env.adjustment_saturation = 1.08
+	# 밤 가로등 번짐용 글로우 (낮에는 끈다: 저사양 GPU 부담)
+	env.glow_enabled = false
+	env.glow_intensity = 0.55
+	env.glow_strength = 0.9
+	env.glow_bloom = 0.0
+	env.glow_hdr_threshold = 1.05
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	_world_env.environment = env
 	add_child(_world_env)
 
@@ -122,6 +173,27 @@ func _add_collider(center_x: float, center_z: float, size_x: float, size_z: floa
 	colliders.append(Rect2(center_x - size_x * 0.5, center_z - size_z * 0.5, size_x, size_z))
 
 func resolve_collision(old_pos: Vector3, next_pos: Vector3, radius: float = 0.42) -> Vector3:
+	# 이미 콜라이더 내부에 끼여 있는 경우(스폰/착석 해제 직후 등) 가장 가까운 바깥쪽으로 즉시 탈출시킴
+	if _collides(old_pos.x, old_pos.z, radius):
+		var p_rect := Rect2(old_pos.x - radius, old_pos.z - radius, radius * 2.0, radius * 2.0)
+		var escaped := old_pos
+		for c in colliders:
+			if c.intersects(p_rect):
+				var left := (old_pos.x + radius) - c.position.x
+				var right := (c.position.x + c.size.x) - (old_pos.x - radius)
+				var top := (old_pos.z + radius) - c.position.y
+				var bottom := (c.position.y + c.size.y) - (old_pos.z - radius)
+				var m := minf(minf(left, right), minf(top, bottom))
+				if m == left:
+					escaped.x = c.position.x - radius - 0.05
+				elif m == right:
+					escaped.x = c.position.x + c.size.x + radius + 0.05
+				elif m == top:
+					escaped.z = c.position.y - radius - 0.05
+				else:
+					escaped.z = c.position.y + c.size.y + radius + 0.05
+				return escaped
+
 	var res := Vector3(next_pos.x, old_pos.y, old_pos.z)
 	if _collides(res.x, res.z, radius):
 		res.x = old_pos.x
@@ -510,10 +582,41 @@ func _build_zone_portals() -> void:
 	add_child(zones)
 	zones.setup(self)
 
+func _spawn_q(res_path: String, pos: Vector3, rot_y: float = 0.0, scl: float = 1.0, cull_dist: float = 55.0) -> Node3D:
+	if not _q_cache.has(res_path):
+		if not ResourceLoader.exists(res_path):
+			return null
+		_q_cache[res_path] = load(res_path)
+	var packed: PackedScene = _q_cache[res_path]
+	if packed == null:
+		return null
+	var inst := packed.instantiate() as Node3D
+	if inst == null:
+		return null
+	inst.position = pos
+	inst.rotation.y = rot_y
+	inst.scale = Vector3.ONE * scl
+	_apply_q_cull(inst, cull_dist)
+	add_child(inst)
+	return inst
+
+func _apply_q_cull(n: Node, cull_dist: float) -> void:
+	if n is MeshInstance3D:
+		var mi := n as MeshInstance3D
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visibility_range_end = cull_dist
+		mi.visibility_range_end_margin = 4.0
+	for ch in n.get_children():
+		_apply_q_cull(ch, cull_dist)
+
 func _build_trees() -> void:
-	var trunk_mat := _color_mat(Color(0.46, 0.30, 0.18), 0.85)
-	var leaf_mat := _color_mat(Color(0.28, 0.64, 0.32), 0.8)
-	var sakura_mat := _color_mat(Color(0.98, 0.74, 0.82), 0.78)
+	# Quaternius 스타일라이즈드 리얼 나무 8그루 (광장 외곽)
+	var tree_models := [
+		"res://assets/quaternius/CommonTree_1.glb",
+		"res://assets/quaternius/CommonTree_2.glb",
+		"res://assets/quaternius/CommonTree_3.glb",
+		"res://assets/quaternius/Pine_1.glb",
+	]
 	var tree_pos := [
 		Vector3(-16.2, 0, -14.0), Vector3(16.2, 0, -14.0),
 		Vector3(-16.2, 0, 13.8), Vector3(16.2, 0, 13.8),
@@ -522,18 +625,34 @@ func _build_trees() -> void:
 	]
 	for i in range(tree_pos.size()):
 		var p: Vector3 = tree_pos[i]
-		var tr := MeshInstance3D.new()
-		var tc := CylinderMesh.new()
-		tc.top_radius = 0.22; tc.bottom_radius = 0.28; tc.height = 1.9; tc.radial_segments = 8
-		tr.mesh = tc; tr.position = p + Vector3(0, 0.95, 0); tr.material_override = trunk_mat
-		add_child(tr)
+		_spawn_q(tree_models[i % tree_models.size()], p, float(i) * 1.1, 0.72, 62.0)
 
-		var lf := MeshInstance3D.new()
-		var ls := SphereMesh.new()
-		ls.radius = 1.50; ls.height = 2.6; ls.radial_segments = 10; ls.rings = 6
-		lf.mesh = ls; lf.position = p + Vector3(0, 2.75, 0)
-		lf.material_override = sakura_mat if (i % 2 == 1) else leaf_mat
-		add_child(lf)
+	# 광장 거리 화분, 안전 볼라드, 꽃덤불
+	for pp in [
+		Vector3(-11.8, 0, 0.2), Vector3(11.8, 0, 0.2),
+		Vector3(-12.2, 0, 12.6), Vector3(12.2, 0, 12.6),
+		Vector3(-4.2, 0, 14.8), Vector3(4.2, 0, 14.8),
+	]:
+		_spawn_q("res://assets/quaternius/Prop_Planter_Single.glb", pp, 0.0, 0.90, 40.0)
+	for bp in [
+		Vector3(-3.2, 0, 17.5), Vector3(3.2, 0, 17.5),
+		Vector3(-15.5, 0, -2.5), Vector3(15.5, 0, -2.5),
+	]:
+		_spawn_q("res://assets/quaternius/Prop_Bollard.glb", bp, 0.0, 0.95, 36.0)
+	for fp in [Vector3(-14.6, 0, 8.0), Vector3(14.6, 0, 8.0), Vector3(-14.6, 0, -8.5), Vector3(14.6, 0, -8.5)]:
+		_spawn_q("res://assets/quaternius/Bush_Common_Flowers.glb", fp, 0.4, 0.85, 40.0)
+
+	# 마을 외곽 도심 스카이라인 빌딩 6채 (배경 깊이감)
+	var bld_specs := [
+		{"m": "res://assets/quaternius/Building_Small_1.glb", "p": Vector3(-22.0, 0, -34.0), "r": 0.0, "s": 0.88},
+		{"m": "res://assets/quaternius/Building_Medium_2_001.glb", "p": Vector3(0.0, 0, -36.0), "r": 0.0, "s": 0.86},
+		{"m": "res://assets/quaternius/Building_Small_1.glb", "p": Vector3(22.0, 0, -34.0), "r": PI * 0.5, "s": 0.88},
+		{"m": "res://assets/quaternius/Building_Medium_2_001.glb", "p": Vector3(46.0, 0, -14.0), "r": -PI * 0.5, "s": 0.85},
+		{"m": "res://assets/quaternius/Building_Small_1.glb", "p": Vector3(46.0, 0, 22.0), "r": -PI * 0.5, "s": 0.85},
+		{"m": "res://assets/quaternius/Building_Medium_2_001.glb", "p": Vector3(-48.0, 0, 20.0), "r": PI * 0.5, "s": 0.85},
+	]
+	for b in bld_specs:
+		_spawn_q(b["m"], b["p"], b["r"], b["s"], 110.0)
 
 	# 마을 광장 감성 가로등 4개 + 중앙 이정표!
 	var post_m := _color_mat(Color(0.20, 0.22, 0.26), 0.45, 0.45)
@@ -579,28 +698,50 @@ func cycle_time_mode() -> String:
 func set_time_mode(mode: int) -> String:
 	_time_mode = mode % 3
 	var env := _world_env.environment
+	var sky_mat := env.sky.sky_material as ProceduralSkyMaterial if env.sky else null
 	match _time_mode:
 		0:
 			_sun.light_color = Color(1.0, 0.97, 0.90)
-			_sun.light_energy = 1.15
+			_sun.light_energy = 1.3
 			for l in _cafe_lamps: l.light_energy = 0.85
-			env.background_color = Color(0.76, 0.88, 0.98)
 			env.ambient_light_color = Color(0.95, 0.92, 0.86)
-			env.ambient_light_energy = 0.78
+			env.ambient_light_energy = 0.62
+			env.glow_enabled = false
+			env.tonemap_exposure = 1.08
+			env.fog_light_color = Color(0.82, 0.90, 0.96)
+			env.fog_depth_begin = 48.0
+			env.fog_depth_end = 120.0
+			if sky_mat:
+				sky_mat.sky_top_color = Color(0.42, 0.72, 0.96)
+				sky_mat.sky_horizon_color = Color(0.84, 0.92, 0.98)
 			return "한강 낮"
 		1:
 			_sun.light_color = Color(1.0, 0.68, 0.42)
-			_sun.light_energy = 1.05
+			_sun.light_energy = 1.15
 			for l in _cafe_lamps: l.light_energy = 1.35
-			env.background_color = Color(0.95, 0.64, 0.44)
 			env.ambient_light_color = Color(0.98, 0.76, 0.58)
-			env.ambient_light_energy = 0.58
+			env.ambient_light_energy = 0.5
+			env.glow_enabled = false
+			env.tonemap_exposure = 1.1
+			env.fog_light_color = Color(0.96, 0.70, 0.52)
+			env.fog_depth_begin = 44.0
+			env.fog_depth_end = 115.0
+			if sky_mat:
+				sky_mat.sky_top_color = Color(0.44, 0.34, 0.58)
+				sky_mat.sky_horizon_color = Color(0.98, 0.64, 0.42)
 			return "한강 노을"
 		_:
 			_sun.light_color = Color(0.45, 0.56, 0.86)
 			_sun.light_energy = 0.35
 			for l in _cafe_lamps: l.light_energy = 1.95
-			env.background_color = Color(0.10, 0.14, 0.24)
 			env.ambient_light_color = Color(0.40, 0.38, 0.52)
 			env.ambient_light_energy = 0.42
+			env.glow_enabled = true
+			env.tonemap_exposure = 1.2
+			env.fog_light_color = Color(0.10, 0.14, 0.24)
+			env.fog_depth_begin = 40.0
+			env.fog_depth_end = 105.0
+			if sky_mat:
+				sky_mat.sky_top_color = Color(0.06, 0.09, 0.18)
+				sky_mat.sky_horizon_color = Color(0.14, 0.20, 0.34)
 			return "한강 야경"

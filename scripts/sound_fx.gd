@@ -221,6 +221,15 @@ func play_slurp() -> void:
 func play_door_chime() -> void:
 	_play_one_shot(_wav_chime, -9.0, 1.0)
 
+## 주문 도착 벨 (도어 차임을 높은 음으로 재사용)
+func play_order_bell() -> void:
+	_play_one_shot(_wav_chime, -7.5, 1.35)
+
+## 코인 획득 (클릭음 2연타를 높은 음으로 재사용)
+func play_coin() -> void:
+	_play_one_shot(_wav_click, -5.0, 1.75)
+	get_tree().create_timer(0.08).timeout.connect(func(): _play_one_shot(_wav_click, -5.0, 2.2))
+
 func set_bgm_volume(v: float) -> void:
 	bgm_volume = clampf(v, 0.0, 1.0)
 	_apply_bgm_volumes()

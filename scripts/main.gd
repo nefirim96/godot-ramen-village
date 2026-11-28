@@ -34,11 +34,20 @@ var _nearby_seat: Dictionary = {}
 var _nearby_payload: Dictionary = {}
 var _last_finished_ramen: Dictionary = {}
 
+# 타이쿤 루프
+var _tycoon: TycoonState
+var _last_report: Dictionary = {}
+var _focus_order_id: int = -1
+var _perf_accum: float = 0.0
+
 func _ready() -> void:
 	_chat_safety = ChatSafety.new()
 
 	_sfx = SoundFX.new()
 	add_child(_sfx)
+
+	_tycoon = TycoonState.new()
+	add_child(_tycoon)
 
 	_world = VillageWorld.new()
 	add_child(_world)
@@ -69,7 +78,10 @@ func _ready() -> void:
 	_hud.sync_audio_controls(_sfx.bgm_volume, _sfx.sfx_volume, _sfx.muted)
 	_hud.set_zone_bgm_title(_sfx.get_current_zone_title())
 	_pot.select_ramen("bulkkeun")
-	_hud.append_chat("안내", "보글보글 라면마을! 주민들과 인사([E])하고 구역별 음악을 즐겨 보세요. (V: 시점 전환)", "#ffd97d")
+	_hud.update_tycoon(_tycoon.snapshot())
+	_hud.append_chat("안내", "보글보글 라면마을! 상단 주문 티켓을 눌러 손님 라면을 끓이고 서빙해 코인을 모아 보세요. (도감: Tab · 시점: V)", "#ffd97d")
+	if "--perf-probe" in OS.get_cmdline_user_args():
+		_run_perf_probe()
 
 func _connect_signals() -> void:
 	_hud.enter_cooking_pressed.connect(_enter_cooking_mode)
@@ -106,25 +118,76 @@ func _connect_signals() -> void:
 	)
 
 	_hud.ramen_selected.connect(_pot.select_ramen)
+	_hud.ramen_selected.connect(func(_rid: String):
+		_last_report = {}
+		_refresh_order_focus()
+	)
 	_hud.water_mode_selected.connect(_pot.select_water_mode)
 	_hud.pour_water_pressed.connect(_pot.pour_water)
 	_hud.heat_selected.connect(_pot.set_heat)
 	_hud.finish_pressed.connect(_pot.finish_cooking)
 	_hud.reset_pressed.connect(func():
+		_last_report = {}
 		_pot.reset_pot()
 		_mode = Mode.COOKING
 	)
-	_hud.topping_pressed.connect(_pot.add_topping)
+	_hud.topping_pressed.connect(func(tid: String):
+		_pot.add_topping(tid)
+		_refresh_order_focus()
+	)
 	_hud.take_ramen_to_world_pressed.connect(_on_take_ramen_to_world)
 
 	_pot.state_changed.connect(_hud.update_state)
 	_pot.feedback_emitted.connect(_hud.show_toast)
 	_pot.cooking_finished.connect(func(report: Dictionary):
 		_last_finished_ramen = _pot.current_ramen
+		_last_report = report
 		_mode = Mode.SHOWCASE
 		_orbit_angle = 0.0
-		_hud.show_report(report)
+		if _tycoon.record_cooked(report):
+			_hud.append_chat("도감", "새 레시피 등록: %s (%s등급)" % [report["ramen_name"], report["grade"]], "#ffd97d")
+		_hud.show_report(report, _tycoon.preview_serve(report))
 	)
+
+	# 타이쿤 루프 연결
+	_tycoon.changed.connect(func(snap: Dictionary):
+		_hud.update_tycoon(snap)
+		_refresh_order_focus()
+	)
+	_tycoon.order_added.connect(_on_order_added)
+	_tycoon.order_expired.connect(func(o: Dictionary):
+		_hud.append_chat("주문", "%s 님이 기다리다 돌아갔어요. (평점 하락)" % o["customer"], "#ff9a8a")
+		_hud.show_toast("주문 #%d %s 님이 떠났습니다..." % [int(o["id"]), o["customer"]], Color(1.0, 0.55, 0.45))
+		if int(o["id"]) == _focus_order_id:
+			_focus_order_id = -1
+	)
+	_tycoon.level_up.connect(func(lv: int):
+		_hud.show_toast("가게 레벨 업! Lv.%d · 주문 슬롯 %d개" % [lv, _tycoon.max_orders()], Color(1.0, 0.86, 0.40))
+		_hud.append_chat("가게", "Lv.%d 달성! 손님이 더 자주 찾아옵니다." % lv, "#ffd97d")
+		_sfx.play_complete()
+	)
+	_hud.unlock_ramen_requested.connect(func(rid: String):
+		var res := _tycoon.try_unlock_ramen(rid)
+		var rname: String = RamenCatalog.get_ramen(rid)["name"]
+		if res["ok"]:
+			_hud.show_toast("%s 해금! 이제 주문에도 등장합니다." % rname, Color(0.55, 0.96, 0.65))
+			_sfx.play_coin()
+		else:
+			_hud.show_toast("%s 해금까지 %d코인이 더 필요해요." % [rname, int(res["need"])], Color(1.0, 0.72, 0.42))
+			_sfx.play_click()
+	)
+	_hud.unlock_topping_requested.connect(func(tid: String):
+		var res := _tycoon.try_unlock_topping(tid)
+		var tname: String = RamenCatalog.get_topping(tid)["name"]
+		if res["ok"]:
+			_hud.show_toast("토핑 %s 해금!" % tname, Color(0.55, 0.96, 0.65))
+			_sfx.play_coin()
+		else:
+			_hud.show_toast("%s 해금까지 %d코인이 더 필요해요." % [tname, int(res["need"])], Color(1.0, 0.72, 0.42))
+			_sfx.play_click()
+	)
+	_hud.serve_order_pressed.connect(_serve_current)
+	_hud.order_ticket_pressed.connect(_focus_order)
 	_player.eat_finished.connect(func(rname: String):
 		_hud.append_chat("안내", "%s 한 그릇을 깔끔하게 비웠습니다!" % rname, "#9ef0a8")
 		_sfx.play_complete()
@@ -215,7 +278,177 @@ func _exit_cooking_mode() -> void:
 	_hud.set_cooking_mode(false)
 	_sfx.play_click()
 
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		var ke := event as InputEventKey
+		if get_viewport().gui_get_focus_owner() is LineEdit:
+			return
+		if ke.keycode == KEY_TAB:
+			_hud.toggle_codex()
+			_sfx.play_click()
+			get_viewport().set_input_as_handled()
+		elif ke.keycode == KEY_F3:
+			_hud.toggle_perf()
+			get_viewport().set_input_as_handled()
+
+# ─────────────────────────── 타이쿤 루프 ───────────────────────────
+
+func _on_order_added(o: Dictionary) -> void:
+	_sfx.play_order_bell()
+	_hud.append_chat("주문", "#%d %s: %s" % [int(o["id"]), o["customer"], _tycoon.describe_order(o)], "#ffe08a")
+	if _npc_mgr:
+		_npc_mgr.react_by_name(str(o["customer"]), "wave", str(o["line"]))
+
+func _focus_order(oid: int) -> void:
+	var order: Dictionary = {}
+	for o in _tycoon.orders:
+		if int(o["id"]) == oid:
+			order = o
+			break
+	if order.is_empty():
+		return
+	if _mode == Mode.WORLD:
+		_enter_cooking_mode()
+	var same_ramen := str(_pot.current_ramen["id"]) == str(order["ramen_id"])
+	if _pot.phase == RamenPot.Phase.IDLE:
+		if not same_ramen:
+			_pot.select_ramen(str(order["ramen_id"]))
+		if str(order["water"]) != "":
+			_pot.select_water_mode(str(order["water"]))
+		_last_report = {}
+		_hud.show_toast("주문 #%d 준비: %s" % [oid, _tycoon.describe_order(order)], Color(0.62, 0.95, 0.70))
+	elif not same_ramen:
+		_hud.show_toast("지금 끓이는 라면을 먼저 완성하거나 '새 라면 끓이기'를 눌러 주세요.", Color(1.0, 0.72, 0.42))
+	_focus_order_id = oid
+	_sfx.play_click()
+	_refresh_order_focus()
+
+func _refresh_order_focus() -> void:
+	var rid := str(_pot.current_ramen["id"])
+	var target: Dictionary = {}
+	for o in _tycoon.orders:
+		if int(o["id"]) == _focus_order_id and str(o["ramen_id"]) == rid:
+			target = o
+			break
+	if target.is_empty():
+		for o in _tycoon.orders:
+			if str(o["ramen_id"]) == rid:
+				target = o
+				break
+	if target.is_empty():
+		_hud.set_order_focus("")
+		return
+	var have: Array = []
+	for t in _pot.added_toppings:
+		have.append(t["id"])
+	var parts: Array = []
+	for tid in target["toppings"]:
+		var mark := "●" if have.has(tid) else "○"
+		parts.append("%s %s" % [mark, RamenCatalog.get_topping(tid)["name"]])
+	var txt := "주문 #%d %s 님" % [int(target["id"]), target["customer"]]
+	if not parts.is_empty():
+		txt += "\n요청 토핑: " + "  ".join(parts)
+	if str(target["water"]) != "":
+		var ok := str(_pot.current_water["id"]) == str(target["water"])
+		txt += "\n물량: %s %s" % ["●" if ok else "○", RamenCatalog.get_water_mode(target["water"])["name"]]
+	_hud.set_order_focus(txt)
+
+func _serve_current() -> void:
+	if _last_report.is_empty():
+		return
+	var res := _tycoon.serve(_last_report)
+	var coins := int(res["coins"])
+	_sfx.play_coin()
+	if bool(res.get("has_order", false)):
+		var o: Dictionary = res["order"]
+		var stars := float(res["stars"])
+		_hud.pop_coins(coins, "★ %.1f · 팁 %d" % [stars, int(res["tip"])])
+		var thanks := "잘 먹겠습니다! 최고예요!" if stars >= 4.5 else ("맛있어요, 또 올게요!" if stars >= 3.5 else "음... 다음엔 더 맛있게 부탁해요.")
+		_hud.append_chat(str(o["customer"]), thanks, "#b8f2e6")
+		if _npc_mgr:
+			_npc_mgr.react_by_name(str(o["customer"]), "yum" if stars >= 3.5 else "wave", thanks)
+		if int(o["id"]) == _focus_order_id:
+			_focus_order_id = -1
+	else:
+		_hud.pop_coins(coins, "진열대 판매")
+		_hud.append_chat("가게", "%s 진열대 판매 완료" % _last_report["ramen_name"], "#ffe08a")
+	_last_report = {}
+	_pot.reset_pot()
+	_mode = Mode.COOKING
+	_refresh_order_focus()
+
+# ─────────────────────────── 성능 측정 ───────────────────────────
+
+func _perf_text() -> String:
+	var dc := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
+	var prims := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
+	var objs := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_OBJECTS_IN_FRAME)
+	var vram := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576.0
+	return "FPS %d · 드로우콜 %d\n폴리곤 %.1fk · 오브젝트 %d · VRAM %.0fMB" % [Engine.get_frames_per_second(), dc, prims / 1000.0, objs, vram]
+
+## 명령줄 `-- --perf-probe` 로 실행하면 두 지점에서 렌더 통계를 출력하고 종료한다
+func _run_perf_probe() -> void:
+	var spots := [
+		{"name": "spawn_cafe", "pos": Vector3(0.0, 0.0, -2.5), "yaw": 0.0},
+		{"name": "plaza_south", "pos": Vector3(0.0, 0.0, 14.0), "yaw": PI},
+		{"name": "outlet_west", "pos": Vector3(-24.0, 0.0, 0.0), "yaw": PI * 0.5},
+		{"name": "lake_park", "pos": Vector3(0.0, 0.0, 30.0), "yaw": 0.0},
+	]
+	var shot_dir := ""
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--shot-dir="):
+			shot_dir = a.substr(11)
+		elif a.begins_with("--time="):
+			_world.set_time_mode(int(a.substr(7)))
+	await get_tree().create_timer(5.0).timeout
+	for s in spots:
+		_player.global_position = s["pos"]
+		_cam_yaw = s["yaw"]
+		await get_tree().create_timer(2.0).timeout
+		var dc_sum := 0
+		var pr_sum := 0
+		var ob_sum := 0
+		var frames := 0
+		var t0 := Time.get_ticks_msec()
+		while Time.get_ticks_msec() - t0 < 2000:
+			await get_tree().process_frame
+			dc_sum += RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
+			pr_sum += RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
+			ob_sum += RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_OBJECTS_IN_FRAME)
+			frames += 1
+		var secs := float(Time.get_ticks_msec() - t0) / 1000.0
+		print("PERF %s fps=%.1f draw_calls=%d primitives=%d objects=%d" % [s["name"], frames / secs, dc_sum / frames, pr_sum / frames, ob_sum / frames])
+		if shot_dir != "":
+			get_viewport().get_texture().get_image().save_png(shot_dir.path_join("%s.png" % s["name"]))
+	print("PERF vram_mb=%.1f static_mem_mb=%.1f" % [RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576.0, OS.get_static_memory_usage() / 1048576.0])
+	if "--perf-dump" in OS.get_cmdline_user_args():
+		_dump_mesh_stats()
+	get_tree().quit()
+
+func _dump_mesh_stats() -> void:
+	var counts := {}
+	var surf := {}
+	var stack: Array[Node] = [self]
+	var total := 0
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for c in n.get_children():
+			stack.append(c)
+		if n is MeshInstance3D and (n as MeshInstance3D).mesh:
+			var mi := n as MeshInstance3D
+			var owner_path := str(mi.get_parent().name) if mi.get_parent() else ""
+			var key := "%s|%s" % [mi.mesh.get_class(), mi.mesh.resource_path.get_file() if mi.mesh.resource_path != "" else owner_path.left(24)]
+			counts[key] = int(counts.get(key, 0)) + 1
+			surf[key] = int(surf.get(key, 0)) + mi.mesh.get_surface_count()
+			total += 1
+	var keys := counts.keys()
+	keys.sort_custom(func(a, b): return int(surf[a]) > int(surf[b]))
+	print("MESH total_instances=%d unique_keys=%d" % [total, keys.size()])
+	for i in range(mini(30, keys.size())):
+		print("MESH %4d inst %4d surf  %s" % [counts[keys[i]], surf[keys[i]], keys[i]])
+
 func _on_take_ramen_to_world() -> void:
+	_last_report = {}
 	var rname: String = _last_finished_ramen.get("name", "라면")
 	var col: Color = _last_finished_ramen.get("broth_color", Color(0.76, 0.18, 0.08))
 	_player.hold_ramen(rname, col)
@@ -294,13 +527,20 @@ func _trigger_nearby_action() -> void:
 				_sfx.play_click()
 
 func _process(delta: float) -> void:
+	if _hud.is_perf_visible():
+		_perf_accum += delta
+		if _perf_accum >= 0.5:
+			_perf_accum = 0.0
+			_hud.set_perf_text(_perf_text())
 	if _mode == Mode.WORLD:
 		_player.update_movement(delta, _cam_yaw, _first_person)
 		_sfx.update_zone_by_position(_player.global_position, delta)
 		_sfx.update_footsteps(0.0 if _player.is_sitting else _player.current_speed, delta)
 		_update_nearby_interact()
 		_update_world_camera(delta)
+		_hud.update_nameplates(_cam, _player, _npc_mgr)
 	elif _mode == Mode.COOKING:
+		_hud.update_nameplates(_cam, _player, _npc_mgr)
 		_world.set_indoor_roof_hidden(true)
 		# 축소된 한강라면 용기에 맞춘 근접 줌인 카메라
 		var target_pos := VillageWorld.COOK_STATION_POS + Vector3(-1.12, 0.98, 0.0)

@@ -22,7 +22,10 @@ var _outlet_north_z: float = -49.0
 var _ferris_wheel: Node3D
 var _carousel: Node3D
 var _drop_ring: MeshInstance3D
+var _duck_fleet: Node3D
+var _fountain_jet: MeshInstance3D
 var _ride_time: float = 0.0
+var _q_cache: Dictionary = {}
 var _my_shop_sign_label: Label3D
 var _my_shop_desc_label: Label3D
 var _my_shop_sign_mat: StandardMaterial3D
@@ -56,6 +59,10 @@ func _process(delta: float) -> void:
 		_ferris_wheel.rotation.z += delta * 0.28
 	if _carousel:
 		_carousel.rotation.y += delta * 0.72
+	if _duck_fleet:
+		_duck_fleet.rotation.y += delta * 0.14
+	if _fountain_jet:
+		_fountain_jet.scale.y = 0.86 + sin(_ride_time * 3.8) * 0.15
 	if _drop_ring:
 		# 자이로드롭: 천천히 올라갔다가 부드럽게 하강
 		var cyc := fmod(_ride_time * 0.24, 1.0)
@@ -68,6 +75,25 @@ func _process(delta: float) -> void:
 			var t := (cyc - 0.78) / 0.22
 			h = 1.0 - t * t
 		_drop_ring.position.y = 1.6 + h * 7.8
+
+## 정적 병합 시 건드리면 안 되는 노드: 토글되는 그룹(별도로 내부만 병합)과 애니메이션 메쉬
+func get_toggle_groups() -> Array:
+	var out: Array = []
+	for n in [_arcade_roof, _outlet_roof, _outlet_2f_group, _ferris_wheel, _carousel, _duck_fleet]:
+		if n:
+			out.append(n)
+	return out
+
+## 런타임에 색이 바뀌는 머티리얼 (병합 시 다른 머티리얼과 통합 금지)
+func get_runtime_materials() -> Array:
+	return [_my_shop_sign_mat] if _my_shop_sign_mat else []
+
+func get_animated_nodes() -> Array:
+	var out: Array = []
+	for n in [_drop_ring, _fountain_jet]:
+		if n:
+			out.append(n)
+	return out
 
 func update_indoor_roofs(player_pos: Vector3, cam_pos: Vector3) -> void:
 	if _arcade_roof:
@@ -1141,6 +1167,33 @@ func _add_store_theme_props(store: Node3D, theme: String) -> void:
 # 3. 남쪽: 석촌호수 스타일 초대형 산책 공원 + 중앙 매직 아일랜드 놀이기구!
 #    호수 중심 (0, 44), 반경 21m 대형 호수 + 벚꽃 산책로 루프 + 나무 다리 + 중앙 섬 놀이기구 3종
 # ==============================================================================
+func _spawn_q(res_path: String, pos: Vector3, rot_y: float = 0.0, scl: float = 1.0, cull_dist: float = 48.0) -> Node3D:
+	if not _q_cache.has(res_path):
+		if not ResourceLoader.exists(res_path):
+			return null
+		_q_cache[res_path] = load(res_path)
+	var packed: PackedScene = _q_cache[res_path]
+	if packed == null:
+		return null
+	var inst := packed.instantiate() as Node3D
+	if inst == null:
+		return null
+	inst.position = pos
+	inst.rotation.y = rot_y
+	inst.scale = Vector3.ONE * scl
+	_apply_q_cull(inst, cull_dist)
+	add_child(inst)
+	return inst
+
+func _apply_q_cull(n: Node, cull_dist: float) -> void:
+	if n is MeshInstance3D:
+		var mi := n as MeshInstance3D
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visibility_range_end = cull_dist
+		mi.visibility_range_end_margin = 3.5
+	for ch in n.get_children():
+		_apply_q_cull(ch, cull_dist)
+
 func _build_park_zone(world: VillageWorld) -> void:
 	var lake_c := Vector3(0.0, 0.0, 44.0)
 	var path_m := _mat(Color(0.86, 0.81, 0.72), 0.86)
@@ -1174,12 +1227,14 @@ func _build_park_zone(world: VillageWorld) -> void:
 	var lc := CylinderMesh.new()
 	lc.top_radius = 21.8; lc.bottom_radius = 21.8; lc.height = 0.02; lc.radial_segments = 36
 	lake.mesh = lc; lake.position = lake_c + Vector3(0, -0.006, 0); lake.material_override = water_m
+	lake.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(lake)
 	# 호수 외곽 석재 호안 테두리 (깔끔한 산책로 경계선)
 	var shore_ring := MeshInstance3D.new()
 	var srt := TorusMesh.new(); srt.inner_radius = 21.5; srt.outer_radius = 22.3; srt.rings = 36; srt.ring_segments = 8
 	shore_ring.mesh = srt; shore_ring.scale = Vector3(1.0, 0.35, 1.0)
 	shore_ring.position = lake_c + Vector3(0, 0.02, 0); shore_ring.material_override = stone_m
+	shore_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(shore_ring)
 
 	# 산책로 원형 링 (24각 세그먼트로 부드러운 석촌호수 산책로 구현!)
@@ -1189,79 +1244,211 @@ func _build_park_zone(world: VillageWorld) -> void:
 		var seg_pos := lake_c + Vector3(sin(a) * walk_r, 0.012, cos(a) * walk_r)
 		_box(Vector3(6.8, 0.03, 4.8), seg_pos, path_m, a)
 
-	# 2) 호수 둘레 벚꽃나무 16그루 + 따뜻한 산책로 가로등 8개 + 호수 전망 벤치 6곳!
-	var trunk_m := _mat(Color(0.42, 0.28, 0.20), 0.85)
-	var sakura_m1 := _mat(Color(0.98, 0.72, 0.80), 0.78)
-	var sakura_m2 := _mat(Color(0.99, 0.82, 0.87), 0.78)
+	# 1-1) 실제 공원 느낌: 서쪽 입구 광장 석재 분수대 + 공원 쉼터 파고라 2곳 + 화단 10곳 + 피크닉 돗자리 3곳 + 호수 오리배 3척!
+	var f_pos := Vector3(-6.8, 0.0, 21.6)
+	var f_basin := MeshInstance3D.new()
+	var fbc := CylinderMesh.new(); fbc.top_radius = 2.0; fbc.bottom_radius = 2.2; fbc.height = 0.44; fbc.radial_segments = 18
+	f_basin.mesh = fbc; f_basin.position = f_pos + Vector3(0, 0.22, 0); f_basin.material_override = stone_m
+	f_basin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(f_basin)
+	var f_water := MeshInstance3D.new()
+	var fwc := CylinderMesh.new(); fwc.top_radius = 1.78; fwc.bottom_radius = 1.78; fwc.height = 0.08; fwc.radial_segments = 16
+	f_water.mesh = fwc; f_water.position = f_pos + Vector3(0, 0.42, 0); f_water.material_override = water_m
+	f_water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(f_water)
+	var f_pillar := MeshInstance3D.new()
+	var fpc := CylinderMesh.new(); fpc.top_radius = 0.22; fpc.bottom_radius = 0.34; fpc.height = 1.35; fpc.radial_segments = 10
+	f_pillar.mesh = fpc; f_pillar.position = f_pos + Vector3(0, 0.72, 0); f_pillar.material_override = stone_m
+	f_pillar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(f_pillar)
+	_fountain_jet = MeshInstance3D.new()
+	var fjc := CylinderMesh.new(); fjc.top_radius = 0.38; fjc.bottom_radius = 0.08; fjc.height = 0.95; fjc.radial_segments = 10
+	_fountain_jet.mesh = fjc; _fountain_jet.position = f_pos + Vector3(0, 1.55, 0); _fountain_jet.material_override = water_m
+	_fountain_jet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_fountain_jet)
+	world.add_zone_collider(f_pos.x, f_pos.z, 3.8, 3.8)
+
+	# 공원 쉼터 파고라 2곳 (동·서 입구 잔디 옆)
+	var pergola_roof_m := _mat(Color(0.56, 0.36, 0.22), 0.78)
+	for px_sign in [-1.0, 1.0]:
+		var pg := Vector3(px_sign * 16.5, 0.0, 23.8)
+		for ox in [-1.35, 1.35]:
+			for oz in [-1.05, 1.05]:
+				_box(Vector3(0.16, 2.7, 0.16), pg + Vector3(ox, 1.35, oz), rail_m)
+		_box(Vector3(3.4, 0.14, 2.8), pg + Vector3(0, 2.72, 0), pergola_roof_m)
+		_box(Vector3(2.2, 0.08, 0.52), pg + Vector3(0, 0.42, 0), wood_m)
+
+	# 호수 둘레 Quaternius 자연 화단·꽃덤불·바위·징검다리 배치
+	var flower_models := [
+		"res://assets/quaternius/Bush_Common_Flowers.glb",
+		"res://assets/quaternius/Flower_3_Group.glb",
+		"res://assets/quaternius/Flower_4_Group.glb",
+		"res://assets/quaternius/Fern_1.glb",
+	]
+	for fi in range(14):
+		var fa := float(fi) * TAU / 14.0 + 0.25
+		if absf(sin(fa)) < 0.18:
+			continue
+		var fp := lake_c + Vector3(sin(fa) * 26.8, 0.0, cos(fa) * 26.8)
+		_spawn_q(flower_models[fi % flower_models.size()], fp, fa, 1.05, 38.0)
+		_spawn_q("res://assets/quaternius/Grass_Common_Tall.glb", fp + Vector3(0.9, 0, -0.5), fa + 0.7, 0.95, 32.0)
+
+	var rock_models := ["res://assets/quaternius/Rock_Medium_1.glb", "res://assets/quaternius/Rock_Medium_2.glb"]
+	for ri in range(10):
+		var ra := float(ri) * TAU / 10.0 + 0.42
+		if absf(sin(ra)) < 0.16:
+			continue
+		var rp := lake_c + Vector3(sin(ra) * 21.4, -0.05, cos(ra) * 21.4)
+		_spawn_q(rock_models[ri % 2], rp, ra * 1.3, 0.75, 44.0)
+
+	# 입구~분수대~호수 돌 징검다리 길
+	for rpi in range(5):
+		_spawn_q("res://assets/quaternius/RockPath_Round_Wide.glb", Vector3(-1.8 - float(rpi) * 1.15, 0.015, 20.6 + float(rpi % 2) * 0.35), float(rpi) * 0.6, 0.90, 36.0)
+
+	var mat_picnic := [
+		_mat(Color(0.94, 0.44, 0.44), 0.88),
+		_mat(Color(0.42, 0.72, 0.92), 0.88),
+		_mat(Color(0.96, 0.78, 0.38), 0.88),
+	]
+	for pi in range(3):
+		var pa := 0.75 + float(pi) * 1.45
+		var pp := lake_c + Vector3(sin(pa) * 29.2, 0.0, cos(pa) * 29.2)
+		_box(Vector3(2.2, 0.03, 1.8), pp + Vector3(0, 0.02, 0), mat_picnic[pi], pa)
+		_box(Vector3(0.42, 0.26, 0.32), pp + Vector3(0, 0.16, 0), wood_m, pa)
+
+	# 호수 위를 유람하는 귀여운 오리배 3척
+	_duck_fleet = Node3D.new()
+	_duck_fleet.position = lake_c
+	add_child(_duck_fleet)
+	var duck_white := _mat(Color(0.98, 0.98, 0.96), 0.40)
+	var duck_beak := _mat(Color(0.98, 0.56, 0.16), 0.45)
+	for di in range(3):
+		var da := float(di) * TAU / 3.0
+		var boat := Node3D.new()
+		boat.position = Vector3(cos(da) * 16.0, 0.04, sin(da) * 16.0)
+		boat.rotation.y = -da
+		_duck_fleet.add_child(boat)
+		_box(Vector3(0.85, 0.38, 1.45), Vector3(0, 0.19, 0), duck_white, 0.0, boat)
+		_box(Vector3(0.32, 0.46, 0.38), Vector3(0, 0.54, 0.52), duck_white, 0.0, boat)
+		_box(Vector3(0.22, 0.12, 0.24), Vector3(0, 0.56, 0.78), duck_beak, 0.0, boat)
+
+	# 2) 호수 둘레 Quaternius 리얼 나무 16그루 + 이중 가로등 8개 + 등받이 공원 벤치 6곳 + 연꽃 수련 6곳!
+	var sakura_m1 := _mat(Color(0.98, 0.70, 0.80), 0.78)
+	var green_m2 := _mat(Color(0.34, 0.68, 0.36), 0.82)
 	var lamp_post_m := _mat(Color(0.20, 0.22, 0.26), 0.45, 0.5)
 	var lamp_glow_m := _mat(Color(1.0, 0.92, 0.68), 0.2, 0.0, 2.2)
 
+	var park_tree_models := [
+		"res://assets/quaternius/CommonTree_1.glb",
+		"res://assets/quaternius/CommonTree_2.glb",
+		"res://assets/quaternius/Pine_1.glb",
+		"res://assets/quaternius/CommonTree_3.glb",
+		"res://assets/quaternius/Pine_2.glb",
+		"res://assets/quaternius/TwistedTree_1.glb",
+	]
 	for i in range(16):
 		var a := float(i) * TAU / 16.0 + 0.12
-		# 북/남 입구 다리 축은 비워둠
 		if absf(sin(a)) < 0.16:
 			continue
-		var tr_pos := lake_c + Vector3(sin(a) * 28.0, 0.0, cos(a) * 28.0)
-		var tr := MeshInstance3D.new()
-		var tc := CylinderMesh.new(); tc.top_radius = 0.22; tc.bottom_radius = 0.30; tc.height = 2.6; tc.radial_segments = 8
-		tr.mesh = tc; tr.position = tr_pos + Vector3(0, 1.3, 0); tr.material_override = trunk_m
-		add_child(tr)
-		var cr := MeshInstance3D.new()
-		var cs := SphereMesh.new(); cs.radius = 2.0; cs.height = 3.2; cs.radial_segments = 10; cs.rings = 6
-		cr.mesh = cs; cr.position = tr_pos + Vector3(0, 3.6, 0)
-		cr.material_override = sakura_m1 if (i % 2 == 0) else sakura_m2
-		add_child(cr)
+		var tr_pos := lake_c + Vector3(sin(a) * 28.2, 0.0, cos(a) * 28.2)
+		var scl := 0.76 + float(i % 3) * 0.08
+		_spawn_q(park_tree_models[i % park_tree_models.size()], tr_pos, a * 1.7, scl, 68.0)
 
+	var pc := CylinderMesh.new(); pc.top_radius = 0.07; pc.bottom_radius = 0.11; pc.height = 3.7; pc.radial_segments = 8
+	var bs := SphereMesh.new(); bs.radius = 0.22; bs.height = 0.40; bs.radial_segments = 8; bs.rings = 5
 	for i in range(8):
 		var a := float(i) * TAU / 8.0 + 0.38
 		var lp := lake_c + Vector3(sin(a) * 22.4, 0.0, cos(a) * 22.4)
 		var post := MeshInstance3D.new()
-		var pc := CylinderMesh.new(); pc.top_radius = 0.07; pc.bottom_radius = 0.10; pc.height = 3.6; pc.radial_segments = 8
-		post.mesh = pc; post.position = lp + Vector3(0, 1.8, 0); post.material_override = lamp_post_m
+		post.mesh = pc; post.position = lp + Vector3(0, 1.85, 0); post.material_override = lamp_post_m
+		post.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(post)
-		var bulb := MeshInstance3D.new()
-		var bs := SphereMesh.new(); bs.radius = 0.24; bs.height = 0.44; bs.radial_segments = 8; bs.rings = 5
-		bulb.mesh = bs; bulb.position = lp + Vector3(0, 3.72, 0); bulb.material_override = lamp_glow_m
-		add_child(bulb)
+		_box(Vector3(0.95, 0.07, 0.07), lp + Vector3(0, 3.65, 0), lamp_post_m, a)
+		for bx in [-0.42, 0.42]:
+			var bulb := MeshInstance3D.new()
+			bulb.mesh = bs
+			bulb.position = lp + Vector3(cos(a) * bx, 3.50, -sin(a) * bx)
+			bulb.material_override = lamp_glow_m
+			bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(bulb)
 
+	# 등받이·팔걸이가 있는 실제 공원형 벤치 6곳
 	var leg_m := _mat(Color(0.24, 0.22, 0.20), 0.75)
 	for i in range(6):
 		var a := float(i) * TAU / 6.0 + 0.52
-		var bp := lake_c + Vector3(sin(a) * 25.4, 0.0, cos(a) * 25.4)
+		var bp := lake_c + Vector3(sin(a) * 25.6, 0.0, cos(a) * 25.6)
 		var b_node := Node3D.new()
 		b_node.position = bp; b_node.rotation.y = a
 		add_child(b_node)
-		_box(Vector3(2.2, 0.08, 0.48), Vector3(0, 0.40, 0), wood_m, 0.0, b_node)
-		for blx in [-0.85, 0.85]:
-			_box(Vector3(0.10, 0.38, 0.36), Vector3(blx, 0.19, 0), leg_m, 0.0, b_node)
+		_box(Vector3(2.2, 0.08, 0.50), Vector3(0, 0.40, 0), wood_m, 0.0, b_node)
+		_box(Vector3(2.2, 0.36, 0.07), Vector3(0, 0.72, 0.23), wood_m, 0.0, b_node)
+		for blx in [-0.92, 0.92]:
+			_box(Vector3(0.10, 0.42, 0.42), Vector3(blx, 0.21, 0), leg_m, 0.0, b_node)
+			_box(Vector3(0.08, 0.22, 0.46), Vector3(blx, 0.54, 0), leg_m, 0.0, b_node)
+		var to_lake := (lake_c - bp).normalized()
 		world.dining_seats.append({
 			"seat_pos": bp,
 			"look_pos": lake_c + Vector3(0, 1.2, 0),
-			"center": bp,
+			"center": bp + to_lake * 0.5,
 		})
 
-	# 3) 호수 중앙 놀이공원 섬 (상면 y=+0.025로 수면(+0.004) 위, 발 파묻힘 0%!) + 남북 연결 나무 다리 2개!
+	# 호수 수면 연꽃·수련 군락 6곳
+	var pad_mesh := CylinderMesh.new(); pad_mesh.top_radius = 0.55; pad_mesh.bottom_radius = 0.55; pad_mesh.height = 0.02; pad_mesh.radial_segments = 10
+	var lotus_mesh := SphereMesh.new(); lotus_mesh.radius = 0.16; lotus_mesh.height = 0.22; lotus_mesh.radial_segments = 6; lotus_mesh.rings = 4
+	for li in range(6):
+		var la := float(li) * TAU / 6.0 + 0.25
+		var lpos := lake_c + Vector3(sin(la) * 18.2, 0.015, cos(la) * 18.2)
+		for off in [Vector3.ZERO, Vector3(0.9, 0.0, 0.5), Vector3(-0.7, 0.0, 0.8)]:
+			var pad := MeshInstance3D.new()
+			pad.mesh = pad_mesh; pad.position = lpos + off; pad.material_override = green_m2
+			pad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			pad.visibility_range_end = 36.0
+			add_child(pad)
+		var fl := MeshInstance3D.new()
+		fl.mesh = lotus_mesh; fl.position = lpos + Vector3(0, 0.10, 0); fl.material_override = sakura_m1
+		fl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fl.visibility_range_end = 34.0
+		add_child(fl)
+
+	# 수변 나무 전망 데크 (북동쪽 물가 z=22.6, x=+7.2)
+	var deck_p := Vector3(7.2, 0.0, 22.8)
+	_box(Vector3(4.8, 0.12, 3.6), deck_p + Vector3(0, 0.08, 0), wood_m)
+	for dx in [-2.25, 2.25]:
+		_box(Vector3(0.12, 0.80, 3.6), deck_p + Vector3(dx, 0.48, 0), rail_m)
+	_box(Vector3(4.6, 0.10, 0.12), deck_p + Vector3(0, 0.84, 1.74), rail_m)
+
+	# 3) 호수 중앙 놀이공원 섬 + 남북 개방형 난간·등불 나무 다리 2개!
 	var island := MeshInstance3D.new()
 	var ic := CylinderMesh.new()
 	ic.top_radius = 11.4; ic.bottom_radius = 12.2; ic.height = 0.24; ic.radial_segments = 28
 	island.mesh = ic; island.position = lake_c + Vector3(0, -0.095, 0); island.material_override = grass_island_m
+	island.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(island)
 	var island_ring := MeshInstance3D.new()
 	var irt := TorusMesh.new(); irt.inner_radius = 11.1; irt.outer_radius = 11.6; irt.rings = 32; irt.ring_segments = 8
 	island_ring.mesh = irt; island_ring.scale = Vector3(1.0, 0.35, 1.0)
 	island_ring.position = lake_c + Vector3(0, 0.02, 0); island_ring.material_override = stone_m
+	island_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(island_ring)
 	var plaza_ring := MeshInstance3D.new()
 	var prc := CylinderMesh.new()
 	prc.top_radius = 8.8; prc.bottom_radius = 8.8; prc.height = 0.02; prc.radial_segments = 24
 	plaza_ring.mesh = prc; plaza_ring.position = lake_c + Vector3(0, 0.022, 0); plaza_ring.material_override = path_m
+	plaza_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(plaza_ring)
 
-	# 북쪽 다리 (z=22.0 ~ 33.4) & 남쪽 다리 (z=54.6 ~ 66.0) — 수면(+0.004) 위로 깔끔하게 연결!
+	# 북쪽 다리 (z=22.0 ~ 33.4) & 남쪽 다리 (z=54.6 ~ 66.0) — 개방형 핸드레일 + 기둥 + 등불
 	for bz in [27.7, 60.3]:
-		_box(Vector3(3.8, 0.04, 12.4), Vector3(0.0, 0.018, bz), wood_m)
+		_box(Vector3(3.8, 0.06, 12.4), Vector3(0.0, 0.03, bz), wood_m)
 		for rx in [-1.84, 1.84]:
-			_box(Vector3(0.12, 0.72, 12.4), Vector3(rx, 0.38, bz), rail_m)
+			_box(Vector3(0.14, 0.12, 12.4), Vector3(rx, 0.82, bz), rail_m)
+			for pz_off in [-5.6, -2.8, 0.0, 2.8, 5.6]:
+				_box(Vector3(0.16, 0.88, 0.16), Vector3(rx, 0.44, bz + pz_off), rail_m)
+				if absf(pz_off) > 4.0 or pz_off == 0.0:
+					var dl := MeshInstance3D.new()
+					dl.mesh = bs; dl.position = Vector3(rx, 1.02, bz + pz_off); dl.material_override = lamp_glow_m
+					dl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					add_child(dl)
 
 	# 4) 중앙 섬 놀이기구 3종 (부드럽게 회전·작동!)
 	# ① 대관람차 (Ferris Wheel) — 섬 서쪽 (-5.0, 44.0)

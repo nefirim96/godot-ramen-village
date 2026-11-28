@@ -15,9 +15,9 @@ dest_files=["res://.godot/imported/booth_s7.jpg-f06cc6631c673ca4de40444d42221837
 
 [params]
 
-compress/mode=0
+compress/mode=1
 compress/high_quality=false
-compress/lossy_quality=0.7
+compress/lossy_quality=0.82
 compress/uastc_level=0
 compress/rdo_quality_loss=0.0
 compress/hdr_compression=1

@@ -886,7 +886,15 @@ func _evaluate_ramen() -> Dictionary:
 	else:
 		comment = "조리 시간이 조금 아쉽습니다. 85%~105% 구간에서 불을 꺼 보세요."
 
+	var topping_ids: Array = []
+	for t in added_toppings:
+		if not topping_ids.has(t["id"]):
+			topping_ids.append(t["id"])
+
 	return {
+		"ramen_id": current_ramen["id"],
+		"water_id": current_water["id"],
+		"topping_ids": topping_ids,
 		"ramen_name": current_ramen["name"],
 		"water_name": current_water["name"],
 		"noodle_score": noodle_score,

@@ -15,9 +15,9 @@ dest_files=["res://.godot/imported/musong.png-7d71df77e8c1a5d131e726084e5ed436.c
 
 [params]
 
-compress/mode=0
+compress/mode=1
 compress/high_quality=false
-compress/lossy_quality=0.7
+compress/lossy_quality=0.82
 compress/uastc_level=0
 compress/rdo_quality_loss=0.0
 compress/hdr_compression=1
